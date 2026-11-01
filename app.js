@@ -1,4 +1,4 @@
-const APP_VERSION='v8.19';
+const APP_VERSION='v8.21';
 const SUPABASE_URL='https://piccgvophhtnmggwwobn.supabase.co';
 const SUPABASE_KEY='sb_publishable_2SPa8TbrgAhbglUKdk3VGg_9DvRriFP';
 const GES_TABLE='ges_responses';
@@ -42,6 +42,17 @@ const REVIEW_KEY='ges-classification-review-v819';
 let reviewOverrides={};
 try{reviewOverrides=JSON.parse(localStorage.getItem(REVIEW_KEY)||'{}')||{}}catch(e){reviewOverrides={}}
 function saveReview(){localStorage.setItem(REVIEW_KEY,JSON.stringify(reviewOverrides))}
+async function loadCloudReviews(){
+ const rows=await api('ges_classification_reviews?select=comment_key,main');
+ reviewOverrides=Object.fromEntries((rows||[]).map(r=>[r.comment_key,{main:r.main}]));
+ saveReview();refreshReviewedData();
+}
+async function persistCloudReviews(entries){
+ if(!entries.length)return;
+ const rows=entries.map(([comment_key,v])=>({comment_key,main:v.main,updated_by:authSession.user.id,updated_at:new Date().toISOString()}));
+ await api('ges_classification_reviews?on_conflict=comment_key',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(rows)});
+ Object.assign(reviewOverrides,Object.fromEntries(entries));saveReview();refreshReviewedData();
+}
 function reviewedClassify(text){
  const result=classify(text),override=reviewOverrides[norm(text)];
  if(!override)return result;
@@ -50,24 +61,51 @@ function reviewedClassify(text){
 function reviewCandidates(){
  const ges=(state.months[state.month]?.rows||[]).filter(r=>r.isLow&&r.hasComment).map(r=>({source:'GES',comment:r.comment,restaurant:r.restaurant}));
  const complaints=(state.auxByMonth[state.month]?.complaints||state.complaints||[]).filter(x=>x.report_month===state.month).map(x=>({source:x.source_type,comment:x.payload?.comment||'',restaurant:x.payload?.restaurant||''})).filter(x=>x.comment&&(x.source!=='080'||isValid080({...x,source:x.source,...x.payload})));
- return [...ges,...complaints].map(x=>({...x,result:reviewedClassify(x.comment)})).filter(x=>!x.result.positiveOnly&&!reviewOverrides[norm(x.comment)]&&(x.result.confidence!=='高'||x.result.tags.length>1||x.result.dimension==='其他')).slice(0,500);
+ return [...ges,...complaints].map(x=>({...x,result:reviewedClassify(x.comment)})).filter(x=>!x.result.positiveOnly&&!reviewOverrides[norm(x.comment)]&&(x.result.confidence!=='高'||x.result.tags.length>1||x.result.dimension==='其他'));
 }
+function downloadReviewJson(data,filename){const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function renderReview(){
  const root=document.querySelector('#reviewContent');if(!root)return;
  const all=reviewCandidates(),bySource={GES:0,'080':0,'4128':0};all.forEach(x=>bySource[x.source]=(bySource[x.source]||0)+1);
- root.innerHTML=`<div class="card"><h3>分類例外管理｜${esc(state.month||'尚未選擇月份')}</h3><p>只列出低信心、多重問題或其他分類；每筆僅有一個主要構面。人工修正保存在本瀏覽器，換電腦請匯出／匯入修正檔。</p><p>待確認：GES ${bySource.GES||0} 筆｜080 ${bySource['080']||0} 筆｜4128 ${bySource['4128']||0} 筆</p><button id="reviewExport">匯出修正 JSON</button> <button id="reviewImport">匯入修正 JSON</button><input id="reviewFile" type="file" accept=".json" hidden><div class="scroll" style="margin-top:12px">${table(['來源','餐廳','評論摘要','目前主因','信心','修正'],all.map((x,i)=>[x.source,x.restaurant,esc(x.comment.slice(0,85)),esc(x.result.dimension),x.result.confidence,'確認／修改']))}</div></div>`;
+ root.innerHTML=`<div class="card"><h3>分類例外管理｜${esc(state.month||'尚未選擇月份')}</h3><p>只列出低信心、多重問題或其他分類；每筆僅有一個主要構面。人工分類修正同步儲存 Supabase，所有使用者共用；JSON 可作為備份。</p><p>待確認：GES ${bySource.GES||0} 筆｜080 ${bySource['080']||0} 筆｜4128 ${bySource['4128']||0} 筆</p><button id="reviewAiExport">匯出全部待 AI 分類 JSON</button> <button id="reviewExport">匯出已確認備份 JSON</button> <button id="reviewImport">匯入 AI／人工修正 JSON</button><p id="reviewImportStatus" role="status"></p><input id="reviewFile" type="file" accept=".json" hidden><div class="scroll" style="margin-top:12px">${table(['來源','餐廳','評論摘要','目前主因','信心','修正'],all.map((x,i)=>[x.source,x.restaurant,esc(x.comment.slice(0,85)),esc(x.result.dimension),x.result.confidence,'確認／修改']))}</div></div>`;
  root.querySelectorAll('tbody tr').forEach((tr,i)=>{const cell=tr.lastElementChild;if(!cell||!all[i])return;cell.textContent='';const btn=document.createElement('button');btn.type='button';btn.dataset.review=String(i);btn.textContent='確認／修改';cell.appendChild(btn)});
- root.querySelectorAll('[data-review]').forEach(b=>b.onclick=()=>{
+ root.querySelectorAll('[data-review]').forEach(b=>b.onclick=async()=>{
   if(!authSession?.user||authSession.user.id!=='f75f1b3d-39d5-4f4b-b211-7f423ffa8357')return alert('只有 OP 可以修改分類');const x=all[Number(b.dataset.review)];if(!x)return;
   const choices=ISSUE_ORDER.filter(k=>dimensionOf(k)!=='其他'||k==='其他/無法判斷');
   const msg='請輸入主要問題編號（每筆只計一次）：\n'+choices.map((k,i)=>`${i+1}. ${k}（${dimensionOf(k)}）`).join('\n')+'\n\n'+x.comment.slice(0,180);
   const n=Number(prompt(msg,String(Math.max(0,choices.indexOf(x.result.main))+1)));
   if(!Number.isInteger(n)||n<1||n>choices.length)return;
-  reviewOverrides[norm(x.comment)]={main:choices[n-1]};saveReview();refreshReviewedData();
+  try{await persistCloudReviews([[norm(x.comment),{main:choices[n-1]}]]);alert('分類已同步至 Supabase')}catch(err){alert('雲端儲存失敗：'+err.message)}
  });
- root.querySelector('#reviewExport').onclick=()=>{const blob=new Blob([JSON.stringify(reviewOverrides,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='GES_分類人工修正.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),500)};
+ root.querySelector('#reviewAiExport').onclick=()=>{
+  const payload={format:'ges-review-ai-v1',month:state.month,total:all.length,counts:bySource,items:all.map((x,i)=>({id:i+1,source:x.source,restaurant:x.restaurant,comment:x.comment,current_main:x.result.main,current_dimension:x.result.dimension,confidence:x.result.confidence,main:''})),allowed_main:ISSUE_ORDER};
+  downloadReviewJson(payload,`GES_待AI分類_${state.month||'全部'}_${all.length}筆.json`);
+ };
+ root.querySelector('#reviewExport').onclick=()=>{downloadReviewJson(reviewOverrides,'GES_分類人工修正.json')};
  root.querySelector('#reviewImport').onclick=()=>root.querySelector('#reviewFile').click();
- root.querySelector('#reviewFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const data=JSON.parse(await f.text());if(!data||Array.isArray(data)||typeof data!=='object')throw Error('格式錯誤');for(const [k,v] of Object.entries(data)){if(!v||!ISSUE_ORDER.includes(v.main))throw Error('包含無效分類')}Object.assign(reviewOverrides,data);saveReview();refreshReviewedData()}catch(err){alert('無法匯入：'+err.message)}};
+ root.querySelector('#reviewFile').onchange=async e=>{
+  const input=e.target,f=input.files[0];if(!f)return;
+  const status=root.querySelector('#reviewImportStatus');status.textContent='正在驗證匯入檔案…';
+  try{
+   if(authSession?.user?.id!=='f75f1b3d-39d5-4f4b-b211-7f423ffa8357')throw Error('只有 OP 可以匯入分類');
+   const data=JSON.parse(await f.text());let entries=[];
+   if(data?.format==='ges-review-ai-v1'&&Array.isArray(data.items)){
+    for(const item of data.items){if(!item.main)continue;if(!ISSUE_ORDER.includes(item.main))throw Error(`第 ${item.id||'?'} 筆分類無效：${item.main}`);if(!norm(item.comment))throw Error('存在缺少評論的案件');entries.push([norm(item.comment),{main:item.main}]);}
+    if(entries.length===0)throw Error('AI 分類檔案尚未填入 main，請先完成分類再匯入');
+   }else if(data&&typeof data==='object'&&!Array.isArray(data)){
+    for(const [k,v] of Object.entries(data)){if(!norm(k)||!v||!ISSUE_ORDER.includes(v.main))throw Error('包含無效分類：'+k.slice(0,35));entries.push([norm(k),{main:v.main}]);}
+   }else throw Error('JSON 格式錯誤');
+   const unique=new Map();let conflicts=0;
+   for(const [key,v] of entries){if(unique.has(key)&&unique.get(key).main!==v.main)conflicts++;unique.set(key,v)}
+   if(conflicts)throw Error(`同一評論出現 ${conflicts} 組不同分類，請先修正 JSON`);
+   const existing=Object.fromEntries(Object.entries(reviewOverrides));
+   const changed=[...unique].filter(([k,v])=>existing[k]?.main!==v.main);
+   status.textContent=`驗證完成：${entries.length} 筆、不同評論 ${unique.size} 筆，正在同步 ${changed.length} 筆…`;
+   for(let i=0;i<changed.length;i+=100)await persistCloudReviews(changed.slice(i,i+100));
+   const msg=`匯入完成：讀取 ${entries.length} 筆｜不同評論 ${unique.size} 筆｜新增或更新 ${changed.length} 筆｜相同分類 ${unique.size-changed.length} 筆｜剩餘待確認 ${reviewCandidates().length} 筆`;
+   const latest=document.querySelector('#reviewImportStatus');if(latest)latest.textContent=msg;alert(msg);
+  }catch(err){const msg='匯入失敗：'+err.message;const latest=document.querySelector('#reviewImportStatus');if(latest)latest.textContent=msg;alert(msg)}finally{input.value=''}
+ };
 }
 function refreshReviewedData(){
  for(const month of Object.values(state.months)){for(const r of month.rows||[]){const c=reviewedClassify(r.comment);Object.assign(r,{main:c.main,dimension:c.dimension,tags:c.tags,confidence:c.confidence})}}
@@ -628,10 +666,10 @@ function initIssueFilters(){
  const complaint=document.querySelector('#complaintIssue');complaint.onchange=()=>{state.complaintIssue=complaint.value;state.complaintRestaurantCode='';renderComplaints()};
 }
 initIssueFilters();
-async function boot(){authSession=savedSession();if(!authSession?.access_token){showLogin();return}try{await ensureAccessToken();showApp();await loadCloud()}catch(e){console.warn(e);saveSession(null);showLogin()}}
+async function boot(){authSession=savedSession();if(!authSession?.access_token){showLogin();return}try{await ensureAccessToken();showApp();await loadCloud();await loadCloudReviews()}catch(e){console.warn(e);saveSession(null);showLogin()}}
 function showLogin(msg=''){document.body.classList.add('locked');const el=document.querySelector('#loginGate');if(el)el.style.display='flex';const m=document.querySelector('#loginMsg');if(m)m.textContent=msg}
 function showApp(){document.body.classList.remove('locked');const el=document.querySelector('#loginGate');if(el)el.style.display='none';const u=document.querySelector('#authUser');if(u)u.textContent=authSession?.user?.email||''}
-document.querySelector('#loginForm')?.addEventListener('submit',async e=>{e.preventDefault();const email=document.querySelector('#loginEmail').value.trim(),pw=document.querySelector('#loginPassword').value;const btn=document.querySelector('#loginBtn');try{btn.disabled=true;document.querySelector('#loginMsg').textContent='登入中…';await login(email,pw);showApp();await loadCloud()}catch(err){showLogin(err.message)}finally{btn.disabled=false}});
+document.querySelector('#loginForm')?.addEventListener('submit',async e=>{e.preventDefault();const email=document.querySelector('#loginEmail').value.trim(),pw=document.querySelector('#loginPassword').value;const btn=document.querySelector('#loginBtn');try{btn.disabled=true;document.querySelector('#loginMsg').textContent='登入中…';await login(email,pw);showApp();await loadCloud();await loadCloudReviews()}catch(err){showLogin(err.message)}finally{btn.disabled=false}});
 document.querySelector('#logoutBtn')?.addEventListener('click',logout);
 boot();
 
