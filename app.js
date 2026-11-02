@@ -1,4 +1,4 @@
-const APP_VERSION='v8.21';
+const APP_VERSION='v8.22';
 const SUPABASE_URL='https://piccgvophhtnmggwwobn.supabase.co';
 const SUPABASE_KEY='sb_publishable_2SPa8TbrgAhbglUKdk3VGg_9DvRriFP';
 const GES_TABLE='ges_responses';
@@ -244,12 +244,52 @@ async function loadCloud(preferredMonth='',force=false){
    state.month=month;refreshMonthSelect();render();await loadAuxCloud(month,force);
  }catch(err){console.error(err);document.querySelector('#dataStatus').textContent='Supabase 連線失敗';alert('Supabase 讀取失敗。\n\n'+err.message)}
 }
-async function saveRowsToCloud(month,file,rows){
- // v8.13：不先下載整月 row_hash；直接利用 Supabase unique constraint 去重。
- const batch=[];const localSeen=new Set();let duplicateCount=0,added=0;
- for(const r of rows){const h=await sha256(rowKey(r));if(localSeen.has(h)){duplicateCount++;continue}localSeen.add(h);batch.push({report_month:month,row_hash:h,source_file:file,payload:{...r,month}})}
- for(let i=0;i<batch.length;i+=500){const part=batch.slice(i,i+500);const inserted=await api(`${GES_TABLE}?select=row_hash`,{method:'POST',headers:{Prefer:'return=representation,resolution=ignore-duplicates'},body:JSON.stringify(part)})||[];added+=inserted.length;duplicateCount+=part.length-inserted.length}
+// 匯入共用去重：先核對雲端唯一鍵；若同時有其他人匯入，409 時再重新核對。
+async function insertUniqueRows(tableName,items,source=''){
+ let added=0,duplicateCount=0;
+ const grouped=new Map();
+ for(const item of items){
+  const key=`${item.report_month}|${tableName==='complaint_records'?item.source_type:''}`;
+  if(!grouped.has(key))grouped.set(key,[]);
+  grouped.get(key).push(item);
+ }
+ for(const group of grouped.values()){
+  const sample=group[0];
+  const filter=`report_month=eq.${encodeURIComponent(sample.report_month)}`+(tableName==='complaint_records'?`&source_type=eq.${encodeURIComponent(sample.source_type)}`:'');
+  const existing=new Set((await fetchAllWhere(tableName,'id,row_hash',filter)).map(r=>r.row_hash));
+  const fresh=group.filter(r=>{if(existing.has(r.row_hash)){duplicateCount++;return false}existing.add(r.row_hash);return true});
+  for(let i=0;i<fresh.length;i+=100){
+   const part=fresh.slice(i,i+100);
+   try{
+    const inserted=await api(`${tableName}?select=row_hash`,{method:'POST',headers:{Prefer:'return=representation,resolution=ignore-duplicates'},body:JSON.stringify(part)})||[];
+    added+=inserted.length;duplicateCount+=part.length-inserted.length;
+   }catch(err){
+    if(!/Supabase 409:|23505|duplicate key/i.test(err.message))throw err;
+    // 若批次發生唯一鍵衝突，逐筆核對，避免一筆重複阻斷其他新資料。
+    for(const row of part){
+     const match=await api(`${tableName}?select=id&${filter}&row_hash=eq.${encodeURIComponent(row.row_hash)}&limit=1`);
+     if(match?.length){duplicateCount++;continue}
+     try{
+      const inserted=await api(`${tableName}?select=row_hash`,{method:'POST',headers:{Prefer:'return=representation,resolution=ignore-duplicates'},body:JSON.stringify([row])})||[];
+      added+=inserted.length;duplicateCount+=1-inserted.length;
+     }catch(singleErr){
+      if(!/Supabase 409:|23505|duplicate key/i.test(singleErr.message))throw singleErr;
+      const recheck=await api(`${tableName}?select=id&${filter}&row_hash=eq.${encodeURIComponent(row.row_hash)}&limit=1`);
+      if(recheck?.length)duplicateCount++;
+      else throw singleErr; // 不是同一筆資料時，不可把真正的 DB 問題當重複略過。
+     }
+    }
+   }
+  }
+ }
+ await invalidateTableCache(tableName);
  return {added,duplicateCount};
+}
+async function saveRowsToCloud(month,file,rows){
+ const batch=[],localSeen=new Set();let duplicateCount=0;
+ for(const r of rows){const h=await sha256(rowKey(r));if(localSeen.has(h)){duplicateCount++;continue}localSeen.add(h);batch.push({report_month:month,row_hash:h,source_file:file,payload:{...r,month}})}
+ const result=await insertUniqueRows(GES_TABLE,batch);
+ return {added:result.added,duplicateCount:duplicateCount+result.duplicateCount};
 }
 function refreshMonthSelect(){const s=document.querySelector('#monthSelect');let ks=(state.availableMonths?.length?state.availableMonths:Object.keys(state.months)).slice().sort().reverse();if(state.month&&!ks.includes(state.month))ks.unshift(state.month);s.innerHTML=ks.length?ks.map(m=>`<option ${m===state.month?'selected':''}>${m}</option>`).join(''):'<option value="">尚未匯入月份</option>'}
 async function repairPowerBIWorkbook(arrayBuffer){
@@ -416,11 +456,10 @@ function isThirdPartyComplaint(r){if(r.source!=='4128'||complaintClass(r.comment
 function isEffectiveThirdPartyComplaint(r){if(!isThirdPartyMatched(r))return false;const k=complaintClass(r.comment);return !['漏餐/缺品','錯餐/品項錯誤','價格/份量','系統/訂購/優惠'].includes(k)}
 function findAnyCol(h,terms){return findCol(h,terms)}
 async function saveGeneric(tableName,month,file,source,rows){
- const batch=[];const localSeen=new Set();let duplicateCount=0,added=0;
+ const batch=[],localSeen=new Set();let duplicateCount=0;
  for(const r of rows){const h=await sha256(JSON.stringify(r));if(localSeen.has(h)){duplicateCount++;continue}localSeen.add(h);batch.push(tableName==='complaint_records'?{report_month:month,source_type:source,row_hash:h,source_file:file,payload:r}:{report_month:month,row_hash:h,source_file:file,payload:r})}
- // 不再先讀整月 row_hash；交給 DB unique constraint 排除已存在資料。
- for(let i=0;i<batch.length;i+=500){const part=batch.slice(i,i+500);const inserted=await api(`${tableName}?select=row_hash`,{method:'POST',headers:{Prefer:'return=representation,resolution=ignore-duplicates'},body:JSON.stringify(part)})||[];added+=inserted.length;duplicateCount+=part.length-inserted.length}
- return{read:rows.length,added,duplicateCount}
+ const result=await insertUniqueRows(tableName,batch,source);
+ return {read:rows.length,added:result.added,duplicateCount:duplicateCount+result.duplicateCount};
 }
 async function importComplaint(file,source){
  let a=await readWorkbook(file);
