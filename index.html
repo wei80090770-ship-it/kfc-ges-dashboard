@@ -14,7 +14,7 @@
 <div id="loginGate" style="display:none;position:fixed;inset:0;z-index:9999;background:#f5f6f8;align-items:center;justify-content:center;padding:20px"><form id="loginForm" style="width:min(420px,100%);background:white;border-radius:14px;padding:28px;box-shadow:0 12px 40px rgba(0,0,0,.12)"><h2 style="margin-top:0">KFC GES Dashboard</h2><p style="color:#667085">請使用已授權帳號登入。未登入不會讀取 Supabase 營運資料。</p><label style="display:block;margin:14px 0 6px">Email</label><input id="loginEmail" type="email" autocomplete="username" required style="width:100%;box-sizing:border-box;padding:11px"><label style="display:block;margin:14px 0 6px">密碼</label><input id="loginPassword" type="password" autocomplete="current-password" required style="width:100%;box-sizing:border-box;padding:11px"><button id="loginBtn" class="primary" type="submit" style="width:100%;margin-top:18px;padding:11px">登入</button><div id="loginMsg" style="margin-top:12px;color:#b42318;min-height:20px"></div></form></div>
 <header class="topbar">
   <div><div class="brand">KFC GES Dashboard</div><div class="subtitle">市場 → 中心 → 重點餐廳</div></div>
-  <div class="top-actions"><span id="authUser" style="font-size:12px;color:#667085"></span><button id="logoutBtn">登出</button><select id="monthSelect"><option value="">尚未匯入月份</option></select><button id="importBtn" class="primary">匯入 GES Excel</button><input id="fileInput" type="file" accept=".xlsx,.xls,.csv" hidden /></div>
+  <div class="top-actions"><span id="authUser" style="font-size:12px;color:#667085"></span><button id="logoutBtn">登出</button><select id="monthSelect"><option value="">尚未匯入月份</option></select><button id="exportAiReportBtn" type="button" title="匯出完整問卷、六中心比較、分類與前期資料">匯出 AI 管理報告資料</button><button id="importBtn" class="primary">匯入 GES Excel</button><input id="fileInput" type="file" accept=".xlsx,.xls,.csv" hidden /></div>
 </header>
 <nav class="tabs" id="tabs">
   <button class="tab active" data-page="market">市場總覽</button><button class="tab" data-page="center">中心分析</button><button class="tab" data-page="restaurant">重點餐廳</button><button class="tab" data-page="issue">問題分析</button><button class="tab" data-page="missing">漏餐分析</button><button class="tab" data-page="comments">評論明細</button><button class="tab" data-page="trend">改善追蹤</button><button class="tab" data-page="complaints">080／4128分析</button><button class="tab" data-page="review">分類待確認</button><button class="tab" data-page="kpi">GES 月度成績</button><button class="tab" data-page="storage">資料管理</button>
@@ -37,7 +37,7 @@
 <script src="mapping.js"></script>
 <script src="classification_overrides.js"></script>
 <script src="classification_review_202610.js"></script>
-<script src="app.js?v=8.27"></script>
+<script src="app.js?v=8.28"></script>
 <script src="kpi_seed.js"></script>
 <script src="kpi_management.js?v=8.22"></script>
 </body></html>
