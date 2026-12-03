@@ -4,7 +4,7 @@ const DETAIL_DICT={配送:['遲到','等待過久','未送達','提前送達'],�
 const DETAIL_LABELS=Object.values(DETAIL_DICT).flat();let detailMap=new Map(),detailReady=false,detailError='';
 const detailKey=(source,text)=>JSON.stringify([source,norm(text)]);
 function detailRecord(source,text){return detailMap.get(detailKey(source,text))}
-function detailTags(source,text){const r=detailRecord(source,text);return r?.status==='confirmed'&&Array.isArray(r.tags)?r.tags.map(t=>t.label):[]}
+function detailTags(source,text){const r=detailRecord(source,text);if(r?.status==='confirmed'&&Array.isArray(r.tags))return r.tags.map(t=>t.label);const t=norm(text).split(/電話[:：]|姓名[:：]/)[0];const tags=[];if(/飲料|可樂|紅茶|奶茶|汽水|雪碧/.test(t)&&/外漏|外溢|溢出|漏出|打翻|灑出|洒出|倒出/.test(t))tags.push('飲料外漏');if(/漢堡|薯條|炸雞|餐點|食品|食物/.test(t)&&/浸濕|泡濕|泡爛|濕掉|弄濕|沾濕|浸泡|全濕|濕透/.test(t))tags.push('食品浸濕');return tags; }
 function detailMatch(source,text,tag){return !tag||detailTags(source,text).includes(tag)}
 function detailOptions(){return '<option value="">全部細項（跨大分類）</option>'+Object.entries(DETAIL_DICT).map(([g,ls])=>`<optgroup label="${esc(g)}">${ls.map(t=>`<option>${esc(t)}</option>`).join('')}</optgroup>`).join('')}
 async function loadDetailTags(){try{const m=new Map();for(let offset=0;;offset+=500){const a=await api(`ges_detail_tags?select=source,comment_key,payload&order=source.asc,comment_hash.asc&limit=500&offset=${offset}`);for(const r of a)m.set(detailKey(r.source,r.comment_key),r.payload);if(a.length<500)break}detailMap=m;detailReady=true;detailError=''}catch(e){detailReady=false;detailError=e.message}render();window.refreshDiagnosis?.()}

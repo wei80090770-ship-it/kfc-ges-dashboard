@@ -468,25 +468,24 @@ async function loadAuxCloud(month=state.month,force=false){
      fetchAllWhere('complaint_records','id,report_month,source_type,payload',mf),
      fetchAllWhere('third_party_orders','id,report_month,payload',mf)
    ]);
-   state.complaints=complaints;state.thirdParty=thirdParty;state.auxByMonth[month]={complaints,thirdParty};
+   state.complaints=complaintRowsUnique(complaints);state.thirdParty=thirdParty;state.auxByMonth[month]={complaints:state.complaints,thirdParty};
    buildThirdPartyIndex();renderComplaints();renderReview();window.refreshCoverage?.();window.refreshDiagnosis?.();
  }catch(e){console.warn('080/4128/第三方資料讀取失敗',e)}
 }
 function buildThirdPartyIndex(){state.thirdPartyIndex=new Set();for(const x of state.thirdParty){let p=x.payload||{},day=dateParts(p.date).day,order=canonicalOrder(p.orderNo||'');if(day&&order)state.thirdPartyIndex.add(`${x.report_month}|${day}|${order}`)}}
 function normalizeCenterName(v){let s=norm(v).replace(/\s/g,'');if(!s)return '';if(s.includes('外送共享中心'))return '新北';for(const c of ['台北','新北','桃園','台中','台南','高雄'])if(s.includes(c))return c;return ''}
 function complaintCenterOf(r){
- // 4128：依該筆資料的餐廳／歸屬中心判斷，不用餐廳代碼猜中心。
- if(r.source==='4128'){return normalizeCenterName(r.restaurant)||normalizeCenterName(r.region)||normalizeCenterName(r.center)||'未對應'}
- // 080：只分析外送中心＋抱怨，中心以餐廳 mapping 為主。
- let m=RESTAURANT_MAPPING[norm(r.restaurant)];if(m?.center)return normalizeCenterName(m.center)||m.center;
- return normalizeCenterName(r.center)||normalizeCenterName(r.region)||'未對應'
+ const name=norm(r.restaurant).replace(/臺/g,'台');
+ const mapped=RESTAURANT_MAPPING[name]?.center;
+ if(mapped)return mapped;
+ if(/外送.*中心/.test(name))return normalizeCenterName(name)||'未對應';
+ return normalizeCenterName(r.center)||'未對應';
 }
-// Eligibility is based on original report fields, never inferred from restaurant mapping.
 function isValid080(r){
- const region=norm(r.region??r['區域']).replace(/\s/g,'');
+ const region=norm(r.region||r['區域']).replace(/\s/g,'').replace(/臺/g,'台');
  const center=/^(?:(?:台北|新北|桃園|台中|台南|高雄))?外送(?:共享)?中心$/.test(region);
- const feedback=norm(r.feedbackType??r['建議種類']??r['建議總類']);
- const type=norm(r.complaintType??r['被抱怨型態','被抱怨類型']??r['被抱怨類型']);
+ const feedback=norm(r.feedbackType||r['建議種類']||r['建議總類']);
+ const type=norm(r.complaintType||r['被抱怨型態']||r['被抱怨類型']);
  return r.source==='080'?center&&feedback==='抱怨':r.source==='4128'?center||type==='投訴外送人員':true;
 }
 function complaintClass(text){let t=norm(text);if(!t)return '缺少原始評論';let c=reviewedClassify(t);if(reviewOverrides[t])return c.main;return c.main==='其他/無法判斷'&&hasAny(t,['遲到','晚到','太慢','延遲'])?'遲到/配送時效':c.main}
@@ -497,6 +496,8 @@ function isThirdPartyMatched(r){if(r.source!=='4128')return false;let order=cano
 function isThirdPartyComplaint(r){if(r.source!=='4128'||complaintClass(r.comment)!=='遲到/配送時效')return null;return isThirdPartyMatched(r)}
 function isEffectiveThirdPartyComplaint(r){if(!isThirdPartyMatched(r))return false;const k=complaintClass(r.comment);return !['漏餐/缺品','錯餐/品項錯誤','價格/份量','系統/訂購/優惠'].includes(k)}
 function findAnyCol(h,terms){return findCol(h,terms)}
+function complaintIdentity(r){return JSON.stringify([norm(r.date),norm(r.restaurant),norm(r.orderNo),norm(r.comment)]);}
+function complaintRowsUnique(rows){const m=new Map();for(const x of rows){const p=x.payload||{},k=JSON.stringify([x.report_month,x.source_type,complaintIdentity(p)]);const old=m.get(k);if(!old||(!old.payload?.feedbackType&&p.feedbackType))m.set(k,x);}return [...m.values()];}
 async function saveGeneric(tableName,month,file,source,rows){
  const batch=[],localSeen=new Set();let duplicateCount=0;
  for(const r of rows){const h=await sha256(JSON.stringify(r));if(localSeen.has(h)){duplicateCount++;continue}localSeen.add(h);batch.push(tableName==='complaint_records'?{report_month:month,source_type:source,row_hash:h,source_file:file,payload:r}:{report_month:month,row_hash:h,source_file:file,payload:r})}
@@ -508,7 +509,7 @@ async function importComplaint(file,source){
  // v8.11：報表上方可能有標題/空白列；逐列找真正 Header，不再假設第 1 列。
  let hi=a.findIndex(r=>{const hh=r.map(norm);return findCol(hh,['日期','進線時間','建立時間','發生時間'])>=0&&findCol(hh,['顧客回饋內容','顧客意見','回饋內容','客訴內容','抱怨內容','內容'])>=0&&findCol(hh,['餐廳','餐廳名稱'])>=0});
  if(hi<0)throw new Error('找不到客訴欄位：請確認檔案內有「日期、餐廳、顧客回饋內容」欄位');
- let h=a[hi].map(norm),date=findCol(h,['日期','進線時間','建立時間','發生時間']),comment=findCol(h,['顧客回饋內容','顧客意見','回饋內容','客訴內容','抱怨內容','內容']),restaurant=findCol(h,['餐廳','餐廳名稱']),region=findCol(h,['區域']),type=findCol(h,['被抱怨型態']),order=findCol(h,['訂單編號','訂單號碼']);
+ let h=a[hi].map(norm),date=findCol(h,['日期','進線時間','建立時間','發生時間']),comment=findCol(h,['顧客回饋內容','顧客意見','回饋內容','客訴內容','抱怨內容','內容']),restaurant=findCol(h,['餐廳','餐廳名稱']),region=findCol(h,['區域']),type=findCol(h,['被抱怨型態','被抱怨類型']),order=findCol(h,['訂單編號','訂單號碼']);
  // 080 新規則在讀取時套用：區域為外送中心 AND 建議種類=抱怨。
  // 舊格式才使用其他通路欄位作 fallback；絕不把「來源」誤當成通路。
  let feedback=findAnyCol(h,['建議種類','建議總類','意見類型','意見分類','案件類型','案件分類','回饋類型','反映類型','反應類型','類別']);
@@ -553,7 +554,7 @@ function complaintRestaurantInfo(r){
  }
  if(!name&&!invalidRaw){name=raw;matchedBy='客訴所屬餐廳'}
  const mapping=RESTAURANT_MAPPING[name];
- const center=(/外送(?:共享)?中心/.test(raw)?normalizeCenterName(raw):'')||normalizeCenterName(mappedCenter||mapping?.center)||normalizeCenterName(r.region)||normalizeCenterName(r.center)||'未對應';
+ const center=complaintCenterOf(r);
  return {name:name||'未對應餐廳',code:code||'無代碼',center,
   key:name?`name:${name}`:`unmatched:${code||'none'}`,matchedBy,matched:!!name};
 }
@@ -577,9 +578,9 @@ const SIX_CENTERS=['台北','新北','桃園','台中','台南','高雄'];
 function complaintIssueGroup(main){const d=dimensionOf(main);return ['速度','品質','正確性','外送異常','服務/處理','系統/訂購','價格/份量'].includes(d)?d:'其他'}
 async function rebuildComplaintSummary(month=state.month){
   if(!month)return;
-  let raw=(state.auxByMonth[month]?.complaints||state.complaints||[]).filter(x=>x.report_month===month).map(x=>({...x.payload,comment:complaintText(x.payload),source:x.source_type,month:x.report_month})).filter(isValid080);
+  let raw=complaintRowsUnique(state.auxByMonth[month]?.complaints||state.complaints||[]).filter(x=>x.report_month===month).map(x=>({...x.payload,comment:complaintText(x.payload),source:x.source_type,month:x.report_month})).filter(isValid080);
   const counts=new Map();
-  for(const r of raw){const center=r.source==='4128'?complaintRestaurantInfo(r).center:complaintCenterOf(r);if(!SIX_CENTERS.includes(center))continue;const issue=complaintIssueGroup(complaintClass(r.comment));const key=[month,center,r.source,issue].join('|');counts.set(key,(counts.get(key)||0)+1)}
+  for(const r of raw){const center=r.source==='4128'?complaintRestaurantInfo(r).center:complaintCenterOf(r);if(!SIX_CENTERS.includes(center)){console.warn('客訴中心未對應');continue;}const issue=complaintIssueGroup(complaintClass(r.comment));const key=[month,center,r.source,issue].join('|');counts.set(key,(counts.get(key)||0)+1)}
   const rows=[...counts].map(([key,count])=>{const [report_month,center,source_type,issue_group]=key.split('|');return{report_month,center,source_type,issue_group,complaint_count:count,updated_at:new Date().toISOString()}});
   // 先清掉該月摘要再重建；只處理小型摘要，不重讀原始明細。
   await api(`${COMPLAINT_SUMMARY_TABLE}?report_month=eq.${encodeURIComponent(month)}`,{method:'DELETE',headers:{Prefer:'return=minimal'}});
@@ -666,7 +667,7 @@ function renderComplaintMonthlyReport(month){
   const fmtPct=n=>n==null?'—':(n*100).toFixed(2)+'%';
   const fmtTc=n=>n==null?'未輸入':n.toLocaleString('zh-TW');
   const html=`<div class="ges-month-report"><div class="ges-month-title">${esc(month.slice(0,4))} M${Number(month.slice(5))}</div><table class="ges-month-table"><thead><tr>${['餐廳名稱','總TC','080通數','4128通數','080佔比','4128佔比'].map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr class="${r.center==='合計'?'ges-month-total':''}"><td>${esc(r.center==='合計'?'合計':r.center+'外送中心')}</td><td>${fmtTc(r.tc)}</td><td>${r.n080}</td><td>${r.n4128}</td><td>${fmtPct(r.p080)}</td><td>${fmtPct(r.p4128)}</td></tr>`).join('')}</tbody></table></div>`;
-  return `<div class="card" style="margin-top:16px"><div class="ges-month-head"><h3>080／4128 各中心月報</h3><button id="exportComplaintMonth">匯出 Excel</button></div><p>080／4128 佔比＝各來源抱怨通數 ÷ 當月總 TC × 100%；不同於下方萬單抱怨率。缺少任一中心 TC 時，合計 TC／佔比顯示未輸入。</p>${html}</div>`;
+  return `<div class="card" style="margin-top:16px"><p>080 歷史資料若缺少建議種類或區域，須重新匯入原始報表並重建摘要；0 不代表原始報表沒有抱怨。</p><div class="ges-month-head"><h3>080／4128 各中心月報</h3><button id="exportComplaintMonth">匯出 Excel</button></div><p>080／4128 佔比＝各來源抱怨通數 ÷ 當月總 TC × 100%；不同於下方萬單抱怨率。缺少任一中心 TC 時，合計 TC／佔比顯示未輸入。</p>${html}</div>`;
 }
 async function exportComplaintMonthExcel(month){
   if(typeof ExcelJS==='undefined')return alert('Excel 元件尚未載入');
@@ -721,7 +722,7 @@ async function saveTcInputs(){const month=document.querySelector('#tcMonth').val
 async function importTcExcel(file){const a=await readWorkbook(file);let hi=a.findIndex(r=>{let h=r.map(norm);return findCol(h,['月份','年月','month'])>=0&&findCol(h,['中心','外送中心'])>=0&&findCol(h,['TC','外送TC','訂單數'])>=0});if(hi<0)throw new Error('TC Excel 需包含：月份、中心、TC');let h=a[hi].map(norm),mi=findCol(h,['月份','年月','month']),ci=findCol(h,['中心','外送中心']),ti=findCol(h,['TC','外送TC','訂單數']);let rows=[];for(const r of a.slice(hi+1)){let center=normalizeCenterName(r[ci]),tc=Number(String(r[ti]??'').replace(/,/g,''));let m=norm(r[mi]).match(/(20\d{2})[-\/.年]?(\d{1,2})/);if(center&&m&&Number.isFinite(tc)&&tc>0)rows.push({report_month:`${m[1]}-${m[2].padStart(2,'0')}`,center,delivery_tc:tc,updated_at:new Date().toISOString()})}if(!rows.length)throw new Error('沒有可匯入的 TC 資料');await api(`${DELIVERY_TC_TABLE}?on_conflict=report_month,center`,{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(rows)});state.tcRows=null;await loadComplaintTrendData(true);toast(`TC 匯入 ${rows.length} 筆`);renderTcManager();renderComplaintTrend();window.refreshCoverage?.()}
 async function backfillComplaintSummaries(){
   if(!confirm('依新版規則重建所有已儲存月份摘要。舊版080未儲存的原始紀錄需重新匯入。是否繼續？'))return;
-  try{toast('正在建立歷史趨勢摘要…');const all=await fetchAllWhere('complaint_records','id,report_month,source_type,payload','');const by={};for(const x of all)(by[x.report_month]??=[]).push(x);for(const [month,complaints] of Object.entries(by)){state.auxByMonth[month]=state.auxByMonth[month]||{complaints,thirdParty:[]};state.auxByMonth[month].complaints=complaints;await rebuildComplaintSummary(month)}state.complaintSummary=null;await loadComplaintTrendData(true);toast('歷史趨勢摘要建立完成');renderComplaintTrend()}catch(e){alert(e.message)}
+  try{toast('正在建立歷史趨勢摘要…');const all=await fetchAllWhere('complaint_records','id,report_month,source_type,payload','');const by={};for(const x of complaintRowsUnique(all))(by[x.report_month]??=[]).push(x);for(const [month,complaints] of Object.entries(by)){state.auxByMonth[month]=state.auxByMonth[month]||{complaints,thirdParty:[]};state.auxByMonth[month].complaints=complaints;await rebuildComplaintSummary(month)}state.complaintSummary=null;await loadComplaintTrendData(true);toast('歷史趨勢摘要建立完成');renderComplaintTrend()}catch(e){alert(e.message)}
 }
 
 // Complaint charts use the same filtered records as their findings and detail tables.
