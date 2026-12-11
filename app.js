@@ -109,7 +109,7 @@ function renderReview(){
  };
 }
 function refreshReviewedData(){
- for(const month of Object.values(state.months)){for(const r of month.rows||[]){const c=reviewedClassify(r.comment);Object.assign(r,{main:c.main,dimension:c.dimension,tags:c.tags,confidence:c.confidence})}}
+ for(const month of Object.values(state.months)){for(const r of month.rows||[]){const c=classifyPreservingKnown(r);Object.assign(r,{main:c.main,dimension:c.dimension,tags:c.tags,items:c.items,confidence:c.confidence,positiveOnly:!!c.positiveOnly})}}
  renderReview();if(typeof render==='function')render();
 }
 function classify(text){
@@ -176,6 +176,10 @@ if(!text)return {main:'無評論',dimension:'其他',tags:[],items:[],confidence
 }
 
 function classifyPreservingKnown(row){
+ const override=reviewOverrides[norm(row?.comment||'')];
+ if(!override && row?.classificationReviewed===true && row.main){
+   return {main:row.main,dimension:row.main==='正向意見'?'正向意見':dimensionOf(row.main),tags:Array.isArray(row.tags)?row.tags:[],items:Array.isArray(row.items)?row.items:[],confidence:'人工確認',positiveOnly:row.main==='正向意見'};
+ }
  const fresh=reviewedClassify(row?.comment||'');
  if(fresh.positiveOnly)return fresh;
  const oldMain=norm(row?.main||row?.primary_issue||row?.issue||'');
@@ -190,7 +194,7 @@ function classifyPreservingKnown(row){
 }
 function stableDate(v){if(v instanceof Date&&!isNaN(v))return dateParts(v).date;let s=norm(v);return s.replace(/\.000Z$/,'').replace(/Z$/,'')}
 function detectMonth(rows,dateIdx){for(const r of rows){let v=r[dateIdx];if(v instanceof Date&&!isNaN(v))return `${v.getFullYear()}-${String(v.getMonth()+1).padStart(2,'0')}`;if(typeof v==='number'&&window.XLSX){let d=XLSX.SSF.parse_date_code(v);if(d)return `${d.y}-${String(d.m).padStart(2,'0')}`;}let s=norm(v);let m=s.match(/(20\d{2})[\/\-.年](\d{1,2})/);if(m)return `${m[1]}-${m[2].padStart(2,'0')}`;}return prompt('無法從日期欄辨識月份，請輸入報告月份，例如 2026-09：','2026-09')||''}
-const AUTH_KEY='kfc_ges_auth_v817',CACHE_DB='kfc_ges_cache_v817';
+const AUTH_KEY='kfc_ges_auth_v817',CACHE_DB='kfc_ges_cache_v840';
 let authSession=null,versionMemo={};
 function savedSession(){try{return JSON.parse(localStorage.getItem(AUTH_KEY)||'null')}catch(_){return null}}
 function saveSession(x){authSession=x||null;if(x)localStorage.setItem(AUTH_KEY,JSON.stringify(x));else localStorage.removeItem(AUTH_KEY)}
