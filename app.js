@@ -56,30 +56,35 @@ async function persistCloudReviews(entries){
 function reviewedClassify(text){
  const result=classify(text),override=reviewOverrides[norm(text)];
  if(!override)return result;
- return {...result,main:override.main,dimension:dimensionOf(override.main),confidence:'人工確認',positiveOnly:false};
+ return {...result,main:override.main,dimension:override.main==='正向意見'?'正向意見':dimensionOf(override.main),confidence:'人工確認',positiveOnly:override.main==='正向意見'};
 }
 function complaintText(r){return ['comment','顧客回饋內容','顧客意見','回饋內容','客訴內容','抱怨內容','內容','description','text'].map(k=>norm(r?.[k])).find(Boolean)||''}
 function reviewComplaintRows(){return (state.auxByMonth[state.month]?.complaints||state.complaints||[]).filter(x=>x.report_month===state.month).map(x=>({...x.payload,comment:complaintText(x.payload),source:x.source_type})).filter(isValid080).map(r=>({...r,comment:complaintText(r)}))}
-function reviewCandidates(){
- const ges=(state.months[state.month]?.rows||[]).filter(r=>r.isLow&&r.hasComment).map(r=>({source:'GES',comment:r.comment,restaurant:r.restaurant}));
- return [...ges,...reviewComplaintRows()].filter(x=>norm(x.comment)).map(x=>({...x,result:reviewedClassify(x.comment)})).filter(x=>!reviewOverrides[norm(x.comment)]&&(x.source!=='GES'&&x.result.main==='其他/無法判斷'||!x.result.positiveOnly&&(x.result.confidence!=='高'||x.result.tags.length>1||x.result.dimension==='其他')));
+function reviewAllRows(){
+ const ges=(state.months[state.month]?.rows||[]).filter(r=>norm(r.comment)).map(r=>({source:'GES',comment:r.comment,restaurant:r.restaurant,row:r}));
+ return [...ges,...reviewComplaintRows()].filter(x=>norm(x.comment)).map(x=>({...x,result:x.row?classifyPreservingKnown(x.row):reviewedClassify(x.comment)}));
 }
+function reviewComplete(x){
+ const d=typeof detailRecord==='function'&&detailReady?detailRecord(x.source,x.comment):null;
+ return !!(d?.status==='confirmed'&&d?.version===DETAIL_VERSION&&d?.qualityReviewed===true);
+}
+function reviewCandidates(){return reviewAllRows().filter(x=>!reviewComplete(x))}
 function downloadReviewJson(data,filename){const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function renderReview(){
  const root=document.querySelector('#reviewContent');if(!root)return;
- const missing=reviewComplaintRows().filter(r=>!r.comment);const all=reviewCandidates(),bySource={GES:0,'080':0,'4128':0};all.forEach(x=>bySource[x.source]=(bySource[x.source]||0)+1);
- root.innerHTML=`<div class="card"><h3>分類例外管理｜${esc(state.month||'尚未選擇月份')}</h3><p>只列出低信心、多重問題或其他分類；每筆僅有一個主要構面。人工分類修正同步儲存 Supabase，所有使用者共用；JSON 可作為備份。</p><p>待確認：GES ${bySource.GES||0} 筆｜080 ${bySource['080']||0} 筆｜4128 ${bySource['4128']||0} 筆</p><p>缺少原始評論（不可交 AI）：080 ${missing.filter(r=>r.source==='080').length} 筆｜4128 ${missing.filter(r=>r.source==='4128').length} 筆。請核對原始檔，勿直接重複匯入。</p><label>匯出來源 <select id="reviewSource"><option value="">全部</option><option>GES</option><option>080</option><option>4128</option></select></label> <button id="reviewAiExport">匯出全部待 AI 分類 JSON</button> <button id="reviewExport">匯出已確認備份 JSON</button> <button id="reviewImport">匯入 AI／人工修正 JSON</button><p id="reviewImportStatus" role="status"></p><input id="reviewFile" type="file" accept=".json" hidden><div class="scroll" style="margin-top:12px">${table(['來源','餐廳','評論摘要','目前主因','信心','修正'],all.map((x,i)=>[x.source,x.restaurant,esc(x.comment.slice(0,85)),esc(x.result.dimension),x.result.confidence,'確認／修改']))}</div></div>`;
+ const missing=reviewComplaintRows().filter(r=>!r.comment);const total=reviewAllRows(),all=total.filter(x=>!reviewComplete(x)),bySource={GES:0,'080':0,'4128':0};all.forEach(x=>bySource[x.source]=(bySource[x.source]||0)+1);
+ root.innerHTML=`<div class="card"><h3>AI 分類品質管理｜${esc(state.month||'尚未選擇月份')}</h3><p>所有有原文的留言均需 AI 複核，不受系統信心限制。完成主分類及細項複核後才結案；舊確認紀錄不自動視為完整複核。</p><p>${typeof detailReady!=='undefined'&&detailReady?'':'細項確認資料尚未載入；以下暫列待檢查。'} 待 AI 複核：GES ${bySource.GES||0} 筆｜080 ${bySource['080']||0} 筆｜4128 ${bySource['4128']||0} 筆</p><p>已完整複核 ${total.length-all.length} / ${total.length} 筆｜完成率 ${total.length?((total.length-all.length)/total.length*100).toFixed(1):'0.0'}%</p><p>缺少原始評論（不可交 AI）：080 ${missing.filter(r=>r.source==='080').length} 筆｜4128 ${missing.filter(r=>r.source==='4128').length} 筆。請核對原始檔，勿直接重複匯入。</p><label>匯出來源 <select id="reviewSource"><option value="">全部</option><option>GES</option><option>080</option><option>4128</option></select></label> <button id="reviewAiExport">匯出全部待 AI 分類 JSON</button> <button id="reviewExport">匯出已確認備份 JSON</button> <button id="reviewImport">匯入 AI／人工修正 JSON</button><p id="reviewImportStatus" role="status"></p><input id="reviewFile" type="file" accept=".json" hidden><div class="scroll" style="margin-top:12px">${table(['來源','餐廳','評論摘要','目前主因','信心','修正'],all.map((x,i)=>[x.source,x.restaurant,esc(x.comment.slice(0,85)),esc(x.result.main),x.result.confidence,'確認／修改']))}</div></div>`;
  root.querySelectorAll('tbody tr').forEach((tr,i)=>{const cell=tr.lastElementChild;if(!cell||!all[i])return;cell.textContent='';const btn=document.createElement('button');btn.type='button';btn.dataset.review=String(i);btn.textContent='確認／修改';cell.appendChild(btn)});
  root.querySelectorAll('[data-review]').forEach(b=>b.onclick=async()=>{
   if(!authSession?.user||authSession.user.id!=='f75f1b3d-39d5-4f4b-b211-7f423ffa8357')return alert('只有 OP 可以修改分類');const x=all[Number(b.dataset.review)];if(!x)return;
-  const choices=ISSUE_ORDER.filter(k=>dimensionOf(k)!=='其他'||k==='其他/無法判斷');
+  const choices=[...ISSUE_ORDER,'正向意見','無評論'];
   const msg='請輸入主要問題編號（每筆只計一次）：\n'+choices.map((k,i)=>`${i+1}. ${k}（${dimensionOf(k)}）`).join('\n')+'\n\n'+x.comment.slice(0,180);
   const n=Number(prompt(msg,String(Math.max(0,choices.indexOf(x.result.main))+1)));
   if(!Number.isInteger(n)||n<1||n>choices.length)return;
   try{await persistCloudReviews([[norm(x.comment),{main:choices[n-1]}]]);alert('分類已同步至 Supabase')}catch(err){alert('雲端儲存失敗：'+err.message)}
  });
  root.querySelector('#reviewAiExport').onclick=()=>{
-  const src=root.querySelector('#reviewSource').value,chosen=all.filter(x=>!src||x.source===src);if(!chosen.length)return alert('沒有可匯出的評論');if(!confirm('請先確認評論不含不必要的顧客個資。'))return;const payload={format:'ges-review-ai-v1',month:state.month,total:chosen.length,counts:Object.fromEntries(['GES','080','4128'].map(k=>[k,chosen.filter(x=>x.source===k).length])),items:chosen.map((x,i)=>({id:i+1,source:x.source,restaurant:x.restaurant,comment:x.comment,current_main:x.result.main,current_dimension:x.result.dimension,confidence:x.result.confidence,main:''})),allowed_main:ISSUE_ORDER};
+  const src=root.querySelector('#reviewSource').value,chosen=all.filter(x=>!src||x.source===src);if(!chosen.length)return alert('沒有可匯出的評論');if(!confirm('請先確認評論不含不必要的顧客個資。'))return;const payload={format:'ges-review-ai-v1',month:state.month,total:chosen.length,counts:Object.fromEntries(['GES','080','4128'].map(k=>[k,chosen.filter(x=>x.source===k).length])),items:chosen.map((x,i)=>({id:i+1,source:x.source,restaurant:x.restaurant,comment:x.comment,current_main:x.result.main,current_dimension:x.result.dimension,confidence:x.result.confidence,main:''})),allowed_main:[...ISSUE_ORDER,'正向意見','無評論']};
   downloadReviewJson(payload,`GES_待AI分類_${state.month||'全部'}_${chosen.length}筆.json`);
  };
  root.querySelector('#reviewExport').onclick=()=>{downloadReviewJson(reviewOverrides,'GES_分類人工修正.json')};
@@ -91,10 +96,10 @@ function renderReview(){
    if(authSession?.user?.id!=='f75f1b3d-39d5-4f4b-b211-7f423ffa8357')throw Error('只有 OP 可以匯入分類');
    const data=JSON.parse(await f.text());let entries=[];
    if(data?.format==='ges-review-ai-v1'&&Array.isArray(data.items)){
-    for(const item of data.items){if(!item.main)continue;if(!ISSUE_ORDER.includes(item.main))throw Error(`第 ${item.id||'?'} 筆分類無效：${item.main}`);if(!norm(item.comment))throw Error('存在缺少評論的案件');entries.push([norm(item.comment),{main:item.main}]);}
+    for(const item of data.items){if(!item.main)continue;if(![...ISSUE_ORDER,'正向意見','無評論'].includes(item.main))throw Error(`第 ${item.id||'?'} 筆分類無效：${item.main}`);if(!norm(item.comment))throw Error('存在缺少評論的案件');entries.push([norm(item.comment),{main:item.main}]);}
     if(entries.length===0)throw Error('AI 分類檔案尚未填入 main，請先完成分類再匯入');
    }else if(data&&typeof data==='object'&&!Array.isArray(data)){
-    for(const [k,v] of Object.entries(data)){if(!norm(k)||!v||!ISSUE_ORDER.includes(v.main))throw Error('包含無效分類：'+k.slice(0,35));entries.push([norm(k),{main:v.main}]);}
+    for(const [k,v] of Object.entries(data)){if(!norm(k)||!v||![...ISSUE_ORDER,'正向意見','無評論'].includes(v.main))throw Error('包含無效分類：'+k.slice(0,35));entries.push([norm(k),{main:v.main}]);}
    }else throw Error('JSON 格式錯誤');
    const unique=new Map();let conflicts=0;
    for(const [key,v] of entries){if(unique.has(key)&&unique.get(key).main!==v.main)conflicts++;unique.set(key,v)}
